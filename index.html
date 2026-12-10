@@ -18,7 +18,7 @@
     font-family:-apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", "Pretendard", "Noto Sans KR", "Malgun Gothic", sans-serif;
     -webkit-tap-highlight-color:transparent; touch-action:manipulation; user-select:none; -webkit-user-select:none;
   }
-  canvas { position:fixed; inset:0; width:100%; height:100%; display:block; }
+  canvas { position:fixed; inset:0; width:100%; height:100%; display:block; touch-action:none; }
   .month {
     position:fixed; z-index:2; left:50%; transform:translateX(-50%);
     top:calc(31px + env(safe-area-inset-top, 0px));
@@ -54,7 +54,7 @@
 <script>
 (() => {
   'use strict';
-  const { Engine, Bodies, Body, Composite, Sleeping } = Matter;
+  const { Engine, Bodies, Body, Composite, Sleeping, Query, Constraint, Vector } = Matter;
 
   // ───────── 글자 재료 ─────────
   const WORDS = [
@@ -251,7 +251,6 @@
     ];
     Composite.add(engine.world, walls);
   }
-
   let glyphs = [];   // { body, bmp }
   let queue = [], spawnEvery = 200, spawnClock = 0, dirty = true, countScale = 1;
   const short = () => Math.min(VW, VH);
@@ -312,6 +311,7 @@
   function draw() {
     ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
     ctx.clearRect(0, 0, VW, VH);
+    if (shake) ctx.translate((Math.random() - 0.5) * shake, Math.random() * shake);   // 쿵
     for (const g of glyphs) {
       const b = g.body;
       if (b.position.y + g.bmp.H < -10 && b.position.y + g.bmp.W < -10) continue;
@@ -321,7 +321,16 @@
       ctx.drawImage(g.bmp.canvas, -g.bmp.W / 2, -g.bmp.H / 2, g.bmp.W, g.bmp.H);
       ctx.restore();
     }
+    for (const r of ripples) {
+      const k = (performance.now() - r.t) / 420;
+      if (k >= 1) continue;
+      ctx.beginPath();
+      ctx.arc(r.x, r.y, r.R * (r.inward ? 1 - 0.85 * Math.sqrt(k) : 0.15 + 0.85 * Math.sqrt(k)), 0, Math.PI * 2);
+      ctx.globalAlpha = (1 - k) * 0.5; ctx.lineWidth = 1.5; ctx.strokeStyle = INK; ctx.stroke();
+      ctx.globalAlpha = 1;
+    }
   }
+  let ripples = [];
 
   let last = performance.now(), acc = 0;
   const STEP = 1000 / 60;
@@ -340,6 +349,14 @@
       guard();
       dirty = true;
     } else acc = 0;
+    const gTarget = pressing ? G0 * 3.2 : G0;
+    engine.gravity.y += (gTarget - engine.gravity.y) * 0.12;
+    if (pressing) {
+      for (const g of glyphs) Sleeping.set(g.body, false);
+      if (performance.now() - pressing.t > 700) { pressing.t = performance.now(); ripples.push({ x: pressing.x, y: pressing.y, R: short() * 0.5, t: pressing.t, inward: true }); }
+    }
+    if (shake > 0.2) { shake *= 0.86; dirty = true; } else shake = 0;
+    if (ripples.length) { ripples = ripples.filter(r => performance.now() - r.t < 420); dirty = true; }
     if (dirty) { draw(); dirty = false; }
     requestAnimationFrame(frame);
   }
@@ -364,14 +381,64 @@
     month = ((m - 1 + 12) % 12) + 1;
     btn.textContent = `${month}월`;
     menu.querySelectorAll('.pill').forEach(p => p.setAttribute('aria-current', String(+p.dataset.m === month)));
-    clearAll();
-    const specs = specsOf(month);
-    countScale = clamp(Math.sqrt(26 / Math.max(specs.length, 1)), 0.5, 1);
-    if (instant || reduceMotion.matches) { settleInstant(specs); return; }
-    queue = specs;
-    spawnEvery = clamp(4200 / Math.max(specs.length, 1), 60, 320);
-    spawnClock = spawnEvery;  // 첫 글자는 바로
+    {
+      dropGrab(); clearAll();
+      const specs = specsOf(month);
+      countScale = clamp(Math.sqrt(26 / Math.max(specs.length, 1)), 0.5, 1);
+      if (instant || reduceMotion.matches) { settleInstant(specs); return; }
+      queue = specs;
+      spawnEvery = clamp(4200 / Math.max(specs.length, 1), 60, 320);
+      spawnClock = spawnEvery;  // 첫 글자는 바로
+    }
   }
+
+  // ───────── 손맛: 전부 무겁게 ─────────
+  // 글자 잡고 끌기 → 질질 끌려옴, 놓으면 쿵 / 글자 톡 → 조금 들썩하다 주저앉음
+  // 빈 곳 꾹 누르고 있기 → 더미가 짓눌림 / ↑ 키 → 한숨 (다 같이 들썩였다 쿵)
+  // 큰 글자가 떨어지면 화면이 쿵 울림 (휴대폰은 짧은 진동)
+  const AREA0 = () => Math.pow(short() * 0.13, 2) * 0.9;
+  const heft = b => clamp(Math.sqrt(AREA0() / Math.max(b.area, 1)), 0.35, 1.4);  // 클수록 작음
+  function flick(b, power = 1) {
+    Sleeping.set(b, false);
+    const h = heft(b) * power;
+    Body.setVelocity(b, { x: b.velocity.x + (Math.random() - 0.5) * 2.5 * h, y: -(4 + Math.random() * 3) * h });
+    Body.setAngularVelocity(b, (Math.random() - 0.5) * 0.12 * h);
+  }
+  const G0 = 1.1;
+  let pressing = null;   // { x, y, t }
+  function pressDown(x, y) {
+    pressing = { x, y, t: performance.now() };
+    const R = short() * 0.65;
+    for (const g of glyphs) {
+      const b = g.body, d = Vector.magnitude(Vector.sub(b.position, { x, y }));
+      if (d > R) continue;
+      Sleeping.set(b, false);
+      Body.setVelocity(b, { x: b.velocity.x * 0.5, y: b.velocity.y + 9 * (1 - d / R) });
+    }
+    ripples.push({ x, y, R, t: performance.now(), inward: true });
+    buzz(25);
+  }
+  function releasePress() { pressing = null; }
+  function sigh() { for (const g of glyphs) flick(g.body, 0.5 + Math.random() * 0.3); }
+  let shake = 0, lastBuzz = 0;
+  function buzz(ms) {
+    const t = performance.now();
+    if (t - lastBuzz < 120 || !navigator.vibrate) return;
+    lastBuzz = t; try { navigator.vibrate(ms); } catch {}
+  }
+  Matter.Events.on(engine, 'collisionStart', ev => {
+    for (const pr of ev.pairs) {
+      const a = pr.bodyA, b = pr.bodyB;
+      const rel = Math.abs((a.velocity.y - b.velocity.y));
+      const big = Math.max(a.isStatic ? 0 : a.area, b.isStatic ? 0 : b.area) / AREA0();
+      const hit = rel * Math.sqrt(big);
+      if (hit > 9) { shake = Math.min(9, Math.max(shake, (hit - 9) * 0.45)); if (hit > 14) buzz(12); }
+    }
+  });
+
+  let grab = null, press = null;
+  const bodiesAt = pt => Query.point(glyphs.map(g => g.body), pt);
+  function dropGrab() { if (grab) { Composite.remove(engine.world, grab.c); grab = null; canvas.style.cursor = ''; } }
 
   function addDecor(xFrac) {
     const s = decorSpec();
@@ -398,12 +465,57 @@
 
   canvas.addEventListener('pointerdown', e => {
     if (!menu.hidden) { closeMenu(); return; }
-    addDecor(e.clientX / VW);
+    const pt = { x: e.clientX, y: e.clientY };
+    try { canvas.setPointerCapture(e.pointerId); } catch {}
+    const hit = bodiesAt(pt).pop();   // 맨 위에 그려진 글자
+    if (hit) {
+      const c = Constraint.create({ pointA: { ...pt }, bodyB: hit, pointB: Vector.sub(pt, hit.position),
+        stiffness: 0.03 * heft(hit), damping: 0.12, length: 0 });   // 질질 끌려옴
+      Composite.add(engine.world, c);
+      Sleeping.set(hit, false);
+      grab = { c, body: hit, t0: performance.now(), x0: pt.x, y0: pt.y, moved: false };
+      canvas.style.cursor = 'grabbing';
+    } else {
+      press = { x: pt.x, y: pt.y, fired: false };
+      press.timer = setTimeout(() => { if (press) { press.fired = true; pressDown(press.x, press.y); } }, 380);
+    }
   });
+  canvas.addEventListener('pointermove', e => {
+    const pt = { x: e.clientX, y: e.clientY };
+    if (grab) {
+      grab.c.pointA = { x: clamp(pt.x, 2, VW - 2), y: Math.min(pt.y, VH - 2) };
+      Sleeping.set(grab.body, false);
+      if (Math.hypot(pt.x - grab.x0, pt.y - grab.y0) > 8) grab.moved = true;
+      return;
+    }
+    if (press && press.fired) { press.x = pt.x; press.y = pt.y; if (pressing) { pressing.x = pt.x; pressing.y = pt.y; } return; }
+    if (press && Math.hypot(pt.x - press.x, pt.y - press.y) > 12) { clearTimeout(press.timer); press = null; }
+    if (e.pointerType === 'mouse' && !press) canvas.style.cursor = bodiesAt(pt).length ? 'grab' : '';
+  });
+  const release = e => {
+    if (grab) {
+      const { body, moved, t0 } = grab;
+      dropGrab();
+      if (!moved && performance.now() - t0 < 280) flick(body);
+      else {   // 무거워서 멀리 못 던짐
+        const v = body.velocity, sp = Math.hypot(v.x, v.y), cap = 9 * heft(body);
+        if (sp > cap) Body.setVelocity(body, { x: v.x / sp * cap, y: v.y / sp * cap });
+      }
+    } else if (press) {
+      clearTimeout(press.timer);
+      if (press.fired) releasePress();
+      else if (e.type === 'pointerup') addDecor(press.x / VW);
+      press = null;
+    }
+  };
+  canvas.addEventListener('pointerup', release);
+  canvas.addEventListener('pointercancel', release);
+  canvas.addEventListener('contextmenu', e => e.preventDefault());
   window.addEventListener('keydown', e => {
     if (e.key === 'Escape') { closeMenu(); btn.focus(); return; }
     if (e.key === 'ArrowLeft')  { e.preventDefault(); closeMenu(); showMonth(month - 1); }
     if (e.key === 'ArrowRight') { e.preventDefault(); closeMenu(); showMonth(month + 1); }
+    if (e.key === 'ArrowUp')    { e.preventDefault(); sigh(); }
     if (e.key === ' ' || e.code === 'Space') {
       if (e.target && e.target.closest && e.target.closest('button')) return; // 버튼 위에선 버튼 동작
       e.preventDefault(); addDecor();
