@@ -25,7 +25,9 @@
     display:flex; flex-direction:column; align-items:center;
   }
   .pill {
-    box-sizing:border-box; height:36px; padding:0 11px; min-width:36px;
+    -webkit-appearance:none; appearance:none; margin:0;
+    display:inline-flex; align-items:center; justify-content:center;
+    box-sizing:border-box; height:36px; padding:0 11px; min-width:36px; flex:none;
     border:1px solid var(--line); border-radius:999px;
     background:var(--bg); color:var(--ink);
     font-family:inherit; font-size:12px; line-height:1; font-weight:500; letter-spacing:-0.01em;
@@ -34,13 +36,15 @@
   .pill:focus-visible { outline:2px solid var(--ink); outline-offset:2px; }
   .menu {
     margin-top:8px; padding:6px; box-sizing:border-box;
-    display:grid; grid-template-columns:repeat(6, auto); gap:6px;
+    display:grid; grid-template-columns:repeat(4, 52px); gap:6px;
     max-width:calc(100vw - 24px);
     background:var(--bg); border:1px solid var(--line); border-radius:24px;
   }
   .menu[hidden] { display:none; }
+  .menu .pill { width:100%; padding:0; }
   .menu .pill[aria-current="true"] { background:var(--ink); color:var(--bg); border-color:var(--ink); }
-  @media (min-width: 760px) { .menu { grid-template-columns:repeat(12, auto); } }
+  @media (min-width: 440px) { .menu { grid-template-columns:repeat(6, 52px); } }
+  @media (min-width: 760px) { .menu { grid-template-columns:repeat(12, 52px); } }
 </style>
 </head>
 <body>
@@ -66,10 +70,13 @@
   ];
   const F = (f, w, i) => ({ f, w, i: !!i });
   const FONTS = {
-    ko:  [F('Black Han Sans',400), F('Nanum Myeongjo',800), F('Do Hyeon',400), F('Gowun Batang',700)],
-    lat: [F('Bodoni Moda',900,1), F('Anton',400), F('Caveat',700), F('Space Mono',700), F('UnifrakturMaguntia',400)],
-    de:  [F('UnifrakturMaguntia',400), F('Bodoni Moda',900,1), F('Anton',400)],
-    ja:  [F('Dela Gothic One',400), F('Noto Serif JP',900)],
+    ko:  [F('Black Han Sans',400), F('Nanum Myeongjo',800), F('Do Hyeon',400), F('Gowun Batang',700),
+          F('Jua',400), F('Gaegu',700), F('Hahmlet',900), F('Song Myung',400), F('East Sea Dokdo',400), F('Gugi',400)],
+    lat: [F('Bodoni Moda',900,1), F('Anton',400), F('Caveat',700), F('Space Mono',700), F('UnifrakturMaguntia',400),
+          F('Playfair Display',900,1), F('Bebas Neue',400), F('DM Serif Display',400), F('Pirata One',400),
+          F('Silkscreen',400), F('Rubik Mono One',400)],
+    de:  [F('UnifrakturMaguntia',400), F('Pirata One',400), F('Bodoni Moda',900,1), F('Anton',400)],
+    ja:  [F('Dela Gothic One',400), F('Noto Serif JP',900), F('Yuji Syuku',400), F('Mochiy Pop One',400)],
     zh:  [F('Noto Sans SC',900), F('Ma Shan Zheng',400)],
     cyr: [F('Rubik Mono One',400), F('Noto Serif',900)],
     el:  [F('Noto Serif',900), F('GFS Didot',400)],
@@ -236,7 +243,9 @@
   const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)');
 
   function sizeCanvas() {
-    VW = window.innerWidth; VH = window.innerHeight;
+    // 휴대폰 브라우저는 처음에 높이를 작게 알려 줄 때가 있어, 실제로 깔린 캔버스 크기를 씀
+    VW = Math.round(canvas.clientWidth || window.innerWidth);
+    VH = Math.round(canvas.clientHeight || window.innerHeight);
     DPR = Math.min(window.devicePixelRatio || 1, 2);
     canvas.width = Math.round(VW * DPR); canvas.height = Math.round(VH * DPR);
   }
@@ -406,14 +415,14 @@
     let changed = false;
     for (const g of glyphs) {
       const b = g.body, bb = b.bounds;
-      if (b.bounds.min.y < 0) continue;          // 아직 떨어지는 중
+      if (b.bounds.min.y < 0 || Math.hypot(b.velocity.x, b.velocity.y) > 1.2) continue;   // 아직 떨어지는 중
       let load = 0;
       for (const o of glyphs) {
         if (o === g) continue;
         const q = o.body.position;
         if (q.y < b.position.y - 4 && q.y > 0 && q.x > bb.min.x && q.x < bb.max.x) load += o.body.area / A0;
       }
-      const target = clamp(1 - 0.045 * load * (1 + crowd * 2.5), 0.28, 1);
+      const target = clamp(1 - 0.032 * load * (1 + crowd * 2.2), 0.38, 1);
       if (g.sq - target < 0.008) continue;
       const ny = Math.max(target, g.sq - 0.035), ky = ny / g.sq;
       let kx = 1 + (1 - ky) * 0.3;
@@ -560,15 +569,22 @@
   });
 
   let resizeT = 0, lastShort = 0, lastW = 0;
-  window.addEventListener('resize', () => {
+  const onResize = () => {
     clearTimeout(resizeT);
     resizeT = setTimeout(() => {
+      const w = Math.round(canvas.clientWidth || innerWidth), h = Math.round(canvas.clientHeight || innerHeight);
+      if (w === VW && h === VH) return;
       sizeCanvas(); buildWalls();
       if (VW !== lastW || Math.abs(short() - lastShort) / lastShort > 0.1) showMonth(month, true);
       else glyphs.forEach(g => Sleeping.set(g.body, false));
       lastW = VW; lastShort = short(); dirty = true;
-    }, 180);
-  });
+    }, 120);
+  };
+  window.addEventListener('resize', onResize);
+  if (window.visualViewport) visualViewport.addEventListener('resize', onResize);
+  const sizeWatch = new ResizeObserver(onResize);
+  sizeWatch.observe(canvas);
+  window.addEventListener('pageshow', onResize);
   const recolor = () => { const i = css('--ink'); if (i !== INK) { INK = i; RED = css('--red'); showMonth(month, true); } };
   matchMedia('(prefers-color-scheme: dark)').addEventListener('change', recolor);
   const themeWatch = new MutationObserver(recolor);
