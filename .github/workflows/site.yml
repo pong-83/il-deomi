@@ -26,7 +26,8 @@ jobs:
         with:
           node-version: 22
 
-      - name: 노션 「기록」 읽기
+      - name: 노션 「기록」 읽기 (새벽 정기 실행·손으로 돌릴 때만)
+        if: github.event_name != 'push'
         env:
           NOTION_TOKEN: ${{ secrets.NOTION_TOKEN }}
           NOTION_DB_ID: ${{ secrets.NOTION_DB_ID }}
