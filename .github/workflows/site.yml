@@ -43,6 +43,7 @@ jobs:
           node scripts/fetch-notion.mjs
 
       - name: 바뀐 내용이 있을 때만 올리기
+        if: github.event_name != 'push'
         run: |
           if git diff --quiet -- data/records.json; then
             echo "바뀐 내용 없음"; exit 0
