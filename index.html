@@ -5,11 +5,13 @@
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="color-scheme" content="light dark">
 <title>일 더미</title>
+<meta name="claude:search" content="한 달 동안 한 업무가 여러 나라 말의 「일」이 되어 찌그러진 글자로 떨어져 바닥에 쌓이는 물리 타이포그래피 페이지. 위쪽 월 버튼으로 달을 바꾸면 그달의 글자 더미가 다시 떨어지고, 화면을 누르면 글자가 하나 더 떨어진다. 흰 바탕에 검정 글자와 드문 빨강.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <style>
   :root { --bg:#fff; --ink:#000; --red:#FF1A00; --line:#d4d4d4; }
-  @media (prefers-color-scheme: dark) { :root { --bg:#0c0c0c; --ink:#f3f3f3; --line:#4a4a4a; } }
+  @media (prefers-color-scheme: dark) { :root:not([data-theme=light]) { --bg:#0c0c0c; --ink:#f3f3f3; --line:#4a4a4a; } }
+  :root[data-theme=dark] { --bg:#0c0c0c; --ink:#f3f3f3; --line:#4a4a4a; }
   html, body { margin:0; height:100%; background:var(--bg); overflow:hidden; overscroll-behavior:none; }
   body {
     color:var(--ink);
@@ -418,9 +420,10 @@
       lastW = VW; lastShort = short(); dirty = true;
     }, 180);
   });
-  matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => {
-    INK = css('--ink'); RED = css('--red'); showMonth(month, true);
-  });
+  const recolor = () => { const i = css('--ink'); if (i !== INK) { INK = i; RED = css('--red'); showMonth(month, true); } };
+  matchMedia('(prefers-color-scheme: dark)').addEventListener('change', recolor);
+  const themeWatch = new MutationObserver(recolor);
+  themeWatch.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
 
   // ───────── 시작 ─────────
   async function start() {
