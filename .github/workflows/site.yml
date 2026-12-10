@@ -38,6 +38,7 @@ jobs:
             echo "::warning::NOTION_TOKEN / NOTION_DB_ID 비밀값이 없어 노션 갱신을 건너뜁니다."
             exit 0
           fi
+          node scripts/inspect-notion.mjs || true
           node scripts/fetch-notion.mjs
 
       - name: 바뀐 내용이 있을 때만 올리기
