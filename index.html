@@ -355,7 +355,7 @@
   function recordsOf(m) {
     if (!DATA) return [{ id:'fallback-0' }, { id:'fallback-1' }];
     const list = Array.isArray(DATA[keyOf(m)]) ? DATA[keyOf(m)].slice() : [];
-    list.sort((a, b) => String(a.date || '').localeCompare(String(b.date || '')) || String(a.id).localeCompare(String(b.id)));
+    list.sort((a, b) => String(a.date || '').localeCompare(String(b.date || '')) || ((a.n || 0) - (b.n || 0)) || String(a.id).localeCompare(String(b.id)));
     return list;
   }
   const specsOf = m => recordsOf(m).map((r, i) => specFor(r, i));

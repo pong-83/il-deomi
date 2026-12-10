@@ -6,6 +6,8 @@
 //   SHOW_TITLES        true 면 업무 이름을 그대로 공개. 그 밖엔 이름을 빼고 개수만 남김
 //   NOTION_TITLE_PROP  업무 이름 칸 이름 (비우면 제목 칸을 자동으로 찾음)
 //   NOTION_DATE_PROP   날짜 칸 이름 (비우면 날짜 칸을 자동으로 찾음)
+//   ONLY_CHECKED       true 면 체크한 할 일만 셈 (기본: 전부)
+// 기록 쪽(날짜별 페이지) 안의 할 일 체크박스 하나 = 업무 하나
 import { readFile, writeFile, mkdir } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 
@@ -69,7 +71,29 @@ do {
 } while (cursor);
 
 const kst = iso => new Date(new Date(iso).getTime() + 9 * 3600e3).toISOString().slice(0, 10);
+
+// 페이지 안의 할 일(체크박스) 하나 = 업무 하나 = 글자 하나
+// 하위 페이지·하위 DB 안은 보지 않음. 단·토글·콜아웃 안의 할 일은 셈
+const DIVE = new Set(['column_list', 'column', 'toggle', 'callout', 'synced_block', 'quote',
+  'heading_1', 'heading_2', 'heading_3', 'bulleted_list_item', 'numbered_list_item']);
+async function todosOf(blockId, depth = 0) {
+  const out = [];
+  let cur;
+  do {
+    const r = await notion(`blocks/${blockId}/children?page_size=100${cur ? `&start_cursor=${cur}` : ''}`);
+    for (const b of r.results) {
+      if (b.type === 'to_do') out.push(b);
+      else if (b.has_children && DIVE.has(b.type) && depth < 3) out.push(...await todosOf(b.id, depth + 1));
+    }
+    cur = r.has_more ? r.next_cursor : undefined;
+  } while (cur);
+  return out;
+}
+const onlyChecked = /^(1|true|yes|on)$/i.test((process.env.ONLY_CHECKED || '').trim());
+console.log(`→ 셀 할 일: ${onlyChecked ? '체크한 것만' : '전부'}`);
+
 const byMonth = {};
+const work = [];
 for (const pg of pages) {
   if (pg.archived || pg.in_trash) continue;
   const dp = dateName && pg.properties[dateName];
@@ -77,24 +101,38 @@ for (const pg of pages) {
   if (date) date = date.length > 10 ? (/[zZ]|[+-]\d\d:\d\d$/.test(date) ? kst(date) : date.slice(0, 10)) : date;
   else if (!dateName) date = kst(pg.created_time);
   if (!date) continue; // 날짜가 비어 있는 기록은 건너뜀
-
-  const rec = { id: createHash('sha1').update(pg.id).digest('hex').slice(0, 12), date };
-  if (showTitles && titleName) {
-    const t = (pg.properties[titleName]?.title || []).map(x => x.plain_text).join('').trim();
-    if (t) rec.title = t;
-  }
-  (byMonth[date.slice(0, 7)] ||= []).push(rec);
+  work.push({ pg, date });
 }
+
+// 노션 요청 제한(초당 3회 안팎)에 맞춰 세 쪽씩
+let done = 0;
+async function worker() {
+  while (work.length) {
+    const { pg, date } = work.shift();
+    const todos = await todosOf(pg.id);
+    todos.forEach((b, n) => {
+      if (onlyChecked && !b.to_do.checked) return;
+      const rec = { id: createHash('sha1').update(b.id).digest('hex').slice(0, 12), date, n };
+      if (showTitles) {
+        const t = (b.to_do.rich_text || []).map(x => x.plain_text).join('').trim();
+        if (t) rec.title = t;
+      }
+      (byMonth[date.slice(0, 7)] ||= []).push(rec);
+    });
+    if (++done % 20 === 0) console.log(`  ${done}쪽 읽음`);
+  }
+}
+await Promise.all([worker(), worker(), worker()]);
 
 const sorted = {};
 for (const k of Object.keys(byMonth).sort()) {
-  sorted[k] = byMonth[k].sort((a, b) => a.date.localeCompare(b.date) || a.id.localeCompare(b.id));
+  sorted[k] = byMonth[k].sort((a, b) => a.date.localeCompare(b.date) || a.n - b.n || a.id.localeCompare(b.id));
 }
 const next = JSON.stringify(sorted, null, 1) + '\n';
 const prev = await readFile(OUT, 'utf8').catch(() => '');
 
 const total = Object.values(sorted).reduce((n, l) => n + l.length, 0);
-console.log(`기록 ${total}개, ${Object.keys(sorted).length}개 달`);
+console.log(`기록 ${pages.length}쪽 → 업무 ${total}개, ${Object.keys(sorted).length}개 달`);
 if (prev === next) { console.log('바뀐 내용 없음'); process.exit(0); }
 await mkdir(new URL('../data/', import.meta.url), { recursive: true });
 await writeFile(OUT, next);
