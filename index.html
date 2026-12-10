@@ -267,7 +267,7 @@
     });
     Body.setAngularVelocity(body, (spec.angle * 0.02));
     Composite.add(engine.world, body);
-    const g = { body, bmp, spec };
+    const g = { body, bmp, spec, sx: 1, sy: 1, sq: 1 };
     glyphs.push(g);
     dirty = true;
     return g;
@@ -289,7 +289,8 @@
     for (let i = 0; i < 2400; i++) {
       Engine.update(engine, 1000 / 60);
       guard();
-      if (i > 60 && glyphs.every(g => g.body.isSleeping)) break;
+      const sq = i % 10 === 0 && i > 120 && squashStep();
+      if (i > 60 && !sq && glyphs.every(g => g.body.isSleeping)) break;
     }
     dirty = true;
   }
@@ -318,7 +319,8 @@
       ctx.save();
       ctx.translate(b.position.x, b.position.y);
       ctx.rotate(b.angle);
-      ctx.drawImage(g.bmp.canvas, -g.bmp.W / 2, -g.bmp.H / 2, g.bmp.W, g.bmp.H);
+      const w = g.bmp.W * g.sx, h = g.bmp.H * g.sy;
+      ctx.drawImage(g.bmp.canvas, -w / 2, -h / 2, w, h);
       ctx.restore();
     }
     for (const r of ripples) {
@@ -340,6 +342,8 @@
       spawnClock += dt;
       while (queue.length && spawnClock >= spawnEvery) { spawnClock -= spawnEvery; makeGlyph(queue.shift()); }
     }
+    squashClock += dt;
+    if (squashClock > 160) { squashClock = 0; squashStep(); }
     const awake = glyphs.some(g => !g.body.isSleeping);
     if (awake || queue.length) {
       acc += dt;
@@ -391,6 +395,39 @@
       spawnClock = spawnEvery;  // 첫 글자는 바로
     }
   }
+
+  // ───────── 짜부: 위에 쌓인 무게만큼 아래 글자가 눌림 (되돌아오지 않음) ─────────
+  function squashStep() {
+    if (glyphs.length < 3) return false;
+    const A0 = AREA0();
+    let top = VH;
+    for (const g of glyphs) if (Math.abs(g.body.velocity.y) < 0.6 && g.body.bounds.min.y > -10) top = Math.min(top, g.body.bounds.min.y);
+    const crowd = clamp((VH * 0.5 - top) / (VH * 0.5), 0, 1);   // 더미가 화면 절반을 넘으면 더 세게
+    let changed = false;
+    for (const g of glyphs) {
+      const b = g.body, bb = b.bounds;
+      if (b.bounds.min.y < 0) continue;          // 아직 떨어지는 중
+      let load = 0;
+      for (const o of glyphs) {
+        if (o === g) continue;
+        const q = o.body.position;
+        if (q.y < b.position.y - 4 && q.y > 0 && q.x > bb.min.x && q.x < bb.max.x) load += o.body.area / A0;
+      }
+      const target = clamp(1 - 0.045 * load * (1 + crowd * 2.5), 0.28, 1);
+      if (g.sq - target < 0.008) continue;
+      const ny = Math.max(target, g.sq - 0.035), ky = ny / g.sq;
+      let kx = 1 + (1 - ky) * 0.3;
+      if ((bb.max.x - bb.min.x) * kx > VW * 0.9) kx = 1;
+      const a = b.angle, upright = Math.abs(Math.cos(a)) >= Math.abs(Math.sin(a));
+      const lx = upright ? kx : ky, ly = upright ? ky : kx;   // 땅 쪽 방향으로 눌림
+      Body.setAngle(b, 0); Body.scale(b, lx, ly); Body.setAngle(b, a);
+      g.sx *= lx; g.sy *= ly; g.sq = ny;
+      changed = true;
+    }
+    if (changed) { for (const g of glyphs) Sleeping.set(g.body, false); dirty = true; }
+    return changed;
+  }
+  let squashClock = 0;
 
   // ───────── 손맛: 전부 무겁게 ─────────
   // 글자 잡고 끌기 → 질질 끌려옴, 놓으면 쿵 / 글자 톡 → 조금 들썩하다 주저앉음
