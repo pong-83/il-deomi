@@ -6,7 +6,6 @@ on:
   workflow_dispatch:         # Actions 탭에서 손으로 돌리기
   push:
     branches: [main]
-    paths-ignore: ['README.md']
 
 permissions:
   contents: write
