@@ -1,0 +1,73 @@
+name: 기록 갱신 + 페이지 배포
+
+on:
+  schedule:
+    - cron: '17 19 * * *'   # 매일 새벽 4:17 (한국 시간)
+  workflow_dispatch:         # Actions 탭에서 손으로 돌리기
+  push:
+    branches: [main]
+    paths-ignore: ['README.md']
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
+concurrency:
+  group: il-deomi
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: 노션 「기록」 읽기
+        env:
+          NOTION_TOKEN: ${{ secrets.NOTION_TOKEN }}
+          NOTION_DB_ID: ${{ secrets.NOTION_DB_ID }}
+          SHOW_TITLES: ${{ vars.SHOW_TITLES }}
+          NOTION_TITLE_PROP: ${{ vars.NOTION_TITLE_PROP }}
+          NOTION_DATE_PROP: ${{ vars.NOTION_DATE_PROP }}
+        run: |
+          if [ -z "$NOTION_TOKEN" ] || [ -z "$NOTION_DB_ID" ]; then
+            echo "::warning::NOTION_TOKEN / NOTION_DB_ID 비밀값이 없어 노션 갱신을 건너뜁니다."
+            exit 0
+          fi
+          node scripts/fetch-notion.mjs
+
+      - name: 바뀐 내용이 있을 때만 올리기
+        run: |
+          if git diff --quiet -- data/records.json; then
+            echo "바뀐 내용 없음"; exit 0
+          fi
+          git config user.name  "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add data/records.json
+          git commit -m "기록 갱신 $(TZ=Asia/Seoul date +%F)"
+          git push
+
+      - name: 사이트 파일 모으기
+        run: |
+          mkdir _site
+          cp -r index.html data vendor _site/
+          touch _site/.nojekyll
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

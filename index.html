@@ -1,0 +1,446 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<title>일 더미</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<style>
+  :root { --bg:#fff; --ink:#000; --red:#FF1A00; --line:#d4d4d4; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#0c0c0c; --ink:#f3f3f3; --line:#4a4a4a; } }
+  html, body { margin:0; height:100%; background:var(--bg); overflow:hidden; overscroll-behavior:none; }
+  body {
+    color:var(--ink);
+    font-family:-apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", "Pretendard", "Noto Sans KR", "Malgun Gothic", sans-serif;
+    -webkit-tap-highlight-color:transparent; touch-action:manipulation; user-select:none; -webkit-user-select:none;
+  }
+  canvas { position:fixed; inset:0; width:100%; height:100%; display:block; }
+  .month {
+    position:fixed; z-index:2; left:50%; transform:translateX(-50%);
+    top:calc(31px + env(safe-area-inset-top, 0px));
+    display:flex; flex-direction:column; align-items:center;
+  }
+  .pill {
+    box-sizing:border-box; height:36px; padding:0 11px; min-width:36px;
+    border:1px solid var(--line); border-radius:999px;
+    background:var(--bg); color:var(--ink);
+    font-family:inherit; font-size:12px; line-height:1; font-weight:500; letter-spacing:-0.01em;
+    cursor:pointer; white-space:nowrap;
+  }
+  .pill:focus-visible { outline:2px solid var(--ink); outline-offset:2px; }
+  .menu {
+    margin-top:8px; padding:6px; box-sizing:border-box;
+    display:grid; grid-template-columns:repeat(6, auto); gap:6px;
+    max-width:calc(100vw - 24px);
+    background:var(--bg); border:1px solid var(--line); border-radius:24px;
+  }
+  .menu[hidden] { display:none; }
+  .menu .pill[aria-current="true"] { background:var(--ink); color:var(--bg); border-color:var(--ink); }
+  @media (min-width: 760px) { .menu { grid-template-columns:repeat(12, auto); } }
+</style>
+</head>
+<body>
+<canvas id="stage" aria-label="일 더미" role="img"></canvas>
+<nav class="month">
+  <button class="pill" id="monthBtn" type="button" aria-haspopup="true" aria-expanded="false" aria-controls="monthMenu"></button>
+  <div class="menu" id="monthMenu" hidden></div>
+</nav>
+
+<script src="vendor/matter.min.js"></script>
+<script>
+(() => {
+  'use strict';
+  const { Engine, Bodies, Body, Composite, Sleeping } = Matter;
+
+  // ───────── 글자 재료 ─────────
+  const WORDS = [
+    { t:'일', s:'ko' }, { t:'업무', s:'ko' }, { t:'work', s:'lat' }, { t:'仕事', s:'ja' }, { t:'工作', s:'zh' },
+    { t:'travail', s:'lat' }, { t:'Arbeit', s:'de' }, { t:'trabajo', s:'lat' }, { t:'lavoro', s:'lat' },
+    { t:'werk', s:'lat' }, { t:'arbete', s:'lat' }, { t:'praca', s:'lat' }, { t:'iş', s:'lat' }, { t:'kerja', s:'lat' },
+    { t:'работа', s:'cyr' }, { t:'εργασία', s:'el' }, { t:'عمل', s:'ar' }, { t:'עבודה', s:'he' },
+    { t:'काम', s:'hi' }, { t:'งาน', s:'th' },
+  ];
+  const F = (f, w, i) => ({ f, w, i: !!i });
+  const FONTS = {
+    ko:  [F('Black Han Sans',400), F('Nanum Myeongjo',800), F('Do Hyeon',400), F('Gowun Batang',700)],
+    lat: [F('Bodoni Moda',900,1), F('Anton',400), F('Caveat',700), F('Space Mono',700), F('UnifrakturMaguntia',400)],
+    de:  [F('UnifrakturMaguntia',400), F('Bodoni Moda',900,1), F('Anton',400)],
+    ja:  [F('Dela Gothic One',400), F('Noto Serif JP',900)],
+    zh:  [F('Noto Sans SC',900), F('Ma Shan Zheng',400)],
+    cyr: [F('Rubik Mono One',400), F('Noto Serif',900)],
+    el:  [F('Noto Serif',900), F('GFS Didot',400)],
+    ar:  [F('Noto Kufi Arabic',900), F('Reem Kufi',700)],
+    he:  [F('Frank Ruhl Libre',900), F('Noto Sans Hebrew',900)],
+    hi:  [F('Tiro Devanagari Hindi',400), F('Noto Sans Devanagari',900)],
+    th:  [F('Mitr',600), F('Noto Sans Thai',900)],
+  };
+  const RTL = { ar:1, he:1 };
+
+  function scriptOf(text) {
+    if (/[가-힯ᄀ-ᇿ㄰-㆏]/.test(text)) return 'ko';
+    if (/[぀-ヿ]/.test(text)) return 'ja';
+    if (/[一-鿿]/.test(text)) return 'zh';
+    if (/[؀-ۿ]/.test(text)) return 'ar';
+    if (/[֐-׿]/.test(text)) return 'he';
+    if (/[ऀ-ॿ]/.test(text)) return 'hi';
+    if (/[฀-๿]/.test(text)) return 'th';
+    if (/[Ѐ-ӿ]/.test(text)) return 'cyr';
+    if (/[Ͱ-Ͽ]/.test(text)) return 'el';
+    return 'lat';
+  }
+
+  // ───────── 고정 난수 (업무 고유값 → 늘 같은 모양) ─────────
+  function hash(str) {
+    let h1 = 0xdeadbeef, h2 = 0x41c6ce57;
+    for (let i = 0; i < str.length; i++) {
+      const c = str.charCodeAt(i);
+      h1 = Math.imul(h1 ^ c, 2654435761); h2 = Math.imul(h2 ^ c, 1597334677);
+    }
+    h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+    return h1 >>> 0;
+  }
+  function rng(seed) {
+    let a = seed >>> 0;
+    return () => {
+      a = (a + 0x6D2B79F5) >>> 0;
+      let t = a;
+      t = Math.imul(t ^ (t >>> 15), t | 1);
+      t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+  const lerp = (a, b, t) => a + (b - a) * t;
+  const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+  const pick = (arr, r) => arr[Math.floor(r() * arr.length) % arr.length];
+
+  function specFor(rec, index) {
+    if (index === 0) return { text:'일', script:'ko', font:FONTS.ko[0], sx:1.9, sy:0.34, red:false, size:1.55,
+      wave:{ a:0.08, f:1.6, p:0.7 }, angle:0, x:0.15 };
+    if (index === 1) return { text:'work', script:'lat', font:FONTS.lat[1], sx:0.48, sy:2.1, red:true, size:1.2,
+      wave:{ a:0.1, f:2.2, p:2.1 }, angle:-0.38, x:0.19 };
+    const r = rng(hash(String(rec.id || rec.title || index)));
+    let text, script;
+    const title = rec.title && String(rec.title).trim();
+    if (title) { text = title; script = scriptOf(title); }
+    else { const w = pick(WORDS, r); text = w.t; script = w.s; }
+    return makeSpec(text, script, r);
+  }
+  function makeSpec(text, script, r) {
+    const font = pick(FONTS[script], r);
+    const m = r();
+    let sx, sy;
+    if (m < 0.36)      { sx = lerp(1.1, 2.0, r());  sy = lerp(0.22, 0.5, r()); }  // 납작하게 눌림
+    else if (m < 0.72) { sx = lerp(0.32, 0.6, r()); sy = lerp(1.3, 2.4, r()); }   // 길게 늘어남
+    else               { sx = lerp(0.6, 1.4, r());  sy = lerp(0.6, 1.4, r()); }   // 가볍게 변형
+    return {
+      text, script, font, sx, sy,
+      red: r() < 0.2,
+      size: lerp(0.8, 1.25, r()),
+      wave: { a: lerp(0.04, 0.2, r()), f: lerp(1.1, 3.4, r()), p: r() * Math.PI * 2 },
+      angle: lerp(-0.3, 0.3, r()),
+      x: lerp(0.08, 0.92, r()),
+    };
+  }
+  function decorSpec() {
+    const r = rng((Math.random() * 4294967296) >>> 0);
+    const w = pick(WORDS, r);
+    return makeSpec(w.t, w.s, r);
+  }
+
+  // ───────── 서체 불러오기 (쓰는 글자만 잘라 받음) ─────────
+  const fontKey = f => `${f.f}|${f.w}|${f.i ? 1 : 0}`;
+  const fontCss = (f, px) => `${f.i ? 'italic ' : ''}${f.w} ${px}px "${f.f}"`;
+
+  async function loadFonts(allSpecs) {
+    const need = new Map();
+    const add = (f, txt) => {
+      const k = fontKey(f);
+      if (!need.has(k)) need.set(k, { f, chars:new Set() });
+      for (const ch of txt) need.get(k).chars.add(ch);
+    };
+    for (const w of WORDS) for (const f of FONTS[w.s]) add(f, w.t);   // 장식 글자용
+    for (const s of allSpecs) add(s.font, s.text);
+    const jobs = [];
+    for (const { f, chars } of need.values()) {
+      const text = [...chars].join('');
+      const fam = encodeURIComponent(f.f).replace(/%20/g, '+');
+      const axis = f.i ? `ital,wght@1,${f.w}` : `wght@${f.w}`;
+      const href = `https://fonts.googleapis.com/css2?family=${fam}:${axis}&text=${encodeURIComponent(text)}&display=block`;
+      const link = document.createElement('link');
+      link.rel = 'stylesheet'; link.href = href;
+      jobs.push(new Promise(res => {
+        link.onload = () => document.fonts.load(fontCss(f, 64), text).then(res, res);
+        link.onerror = res;
+      }));
+      document.head.appendChild(link);
+    }
+    const timeout = new Promise(res => setTimeout(res, 9000));
+    await Promise.race([Promise.all(jobs), timeout]);
+  }
+
+  // ───────── 글자 그림 (찌그러짐 + 세로 띠 물결) ─────────
+  const measure = document.createElement('canvas').getContext('2d');
+  const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+  let INK = css('--ink'), RED = css('--red');
+
+  function makeBitmap(spec, px, maxW, maxH) {
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const font = `${fontCss(spec.font, px)}, sans-serif`;
+    const rtl = !!RTL[spec.script];
+    measure.font = font; measure.direction = rtl ? 'rtl' : 'ltr'; measure.textAlign = 'left'; measure.textBaseline = 'alphabetic';
+    const m = measure.measureText(spec.text);
+    const L = m.actualBoundingBoxLeft || 0, R = m.actualBoundingBoxRight || m.width;
+    const A = m.actualBoundingBoxAscent || px * 0.8, D = m.actualBoundingBoxDescent || px * 0.2;
+    const pad = 2;
+    const tw = Math.max(4, Math.ceil(L + R) + pad * 2), th = Math.max(4, Math.ceil(A + D) + pad * 2);
+
+    const base = document.createElement('canvas');
+    base.width = Math.ceil(tw * dpr); base.height = Math.ceil(th * dpr);
+    const b = base.getContext('2d');
+    b.scale(dpr, dpr);
+    b.font = font; b.direction = rtl ? 'rtl' : 'ltr'; b.textAlign = 'left'; b.textBaseline = 'alphabetic';
+    b.fillStyle = spec.red ? RED : INK;
+    b.fillText(spec.text, L + pad, A + pad);
+
+    let W = tw * spec.sx, H = th * spec.sy;
+    const k = Math.min(1, maxW / W, maxH / H);
+    W *= k; H *= k;
+
+    const out = document.createElement('canvas');
+    out.width = Math.max(1, Math.ceil(W * dpr)); out.height = Math.max(1, Math.ceil(H * dpr));
+    const o = out.getContext('2d');
+    o.imageSmoothingQuality = 'high';
+    const n = Math.max(6, Math.round(W / 3));
+    const { a, f, p } = spec.wave;
+    for (let i = 0; i < n; i++) {
+      const u = (i + 0.5) / n;
+      const h = H * (1 - a * (0.5 + 0.5 * Math.sin(p + u * f * Math.PI * 2)));
+      const sx0 = (i / n) * base.width, sw = base.width / n;
+      const dx = (i / n) * out.width, dw = out.width / n + 0.6;
+      o.drawImage(base, sx0, 0, sw, base.height, dx, (H - h) * dpr, dw, h * dpr);
+    }
+    return { canvas: out, W, H };
+  }
+
+  // ───────── 물리 ─────────
+  const canvas = document.getElementById('stage');
+  const ctx = canvas.getContext('2d');
+  const engine = Engine.create({ enableSleeping: true, positionIterations: 10, velocityIterations: 8 });
+  engine.gravity.y = 1.1;
+  let VW = 0, VH = 0, DPR = 1, walls = [];
+  const T = 600; // 벽 두께: 두꺼워야 뚫지 않음
+  const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)');
+
+  function sizeCanvas() {
+    VW = window.innerWidth; VH = window.innerHeight;
+    DPR = Math.min(window.devicePixelRatio || 1, 2);
+    canvas.width = Math.round(VW * DPR); canvas.height = Math.round(VH * DPR);
+  }
+  function buildWalls() {
+    if (walls.length) Composite.remove(engine.world, walls);
+    const o = { isStatic: true, friction: 0.9, restitution: 0 };
+    const tall = VH * 6;
+    walls = [
+      Bodies.rectangle(VW / 2, VH + T / 2, VW + T * 2, T, o),              // 바닥
+      Bodies.rectangle(-T / 2, VH - tall / 2, T, tall + T, o),             // 왼쪽 벽 (위로 높게)
+      Bodies.rectangle(VW + T / 2, VH - tall / 2, T, tall + T, o),         // 오른쪽 벽
+    ];
+    Composite.add(engine.world, walls);
+  }
+
+  let glyphs = [];   // { body, bmp }
+  let queue = [], spawnEvery = 200, spawnClock = 0, dirty = true, countScale = 1;
+  const short = () => Math.min(VW, VH);
+
+  function makeGlyph(spec, yStart) {
+    const px = short() * 0.13 * spec.size * countScale;
+    const bmp = makeBitmap(spec, px, VW * 0.82, VH * 0.6);
+    const x = clamp(spec.x * VW, bmp.W / 2 + 2, VW - bmp.W / 2 - 2);
+    const y = yStart != null ? yStart : -bmp.H / 2 - 12;
+    const body = Bodies.rectangle(x, y, bmp.W, bmp.H, {
+      angle: spec.angle, friction: 0.7, frictionStatic: 0.9, restitution: 0.04,
+      density: 0.0018, sleepThreshold: 45,
+      chamfer: { radius: Math.min(bmp.W, bmp.H) * 0.1 },
+    });
+    Body.setAngularVelocity(body, (spec.angle * 0.02));
+    Composite.add(engine.world, body);
+    const g = { body, bmp, spec };
+    glyphs.push(g);
+    dirty = true;
+    return g;
+  }
+
+  function clearAll() {
+    for (const g of glyphs) Composite.remove(engine.world, g.body);
+    glyphs = []; queue = []; dirty = true;
+  }
+
+  // 떨어지는 과정 없이 쌓인 상태 만들기
+  function settleInstant(specs) {
+    let y = -40;
+    for (const s of specs) {
+      const g = makeGlyph(s, 0);
+      Body.setPosition(g.body, { x: g.body.position.x, y: y - g.bmp.H / 2 });
+      y -= g.bmp.H * 0.7 + 10;
+    }
+    for (let i = 0; i < 2400; i++) {
+      Engine.update(engine, 1000 / 60);
+      guard();
+      if (i > 60 && glyphs.every(g => g.body.isSleeping)) break;
+    }
+    dirty = true;
+  }
+
+  function guard() {
+    for (const g of glyphs) {
+      const b = g.body, p = b.position;
+      const out = p.y > VH + 200 || p.x < -150 || p.x > VW + 150 || p.y < -VH * 5;
+      if (out) {
+        Body.setPosition(b, { x: clamp(p.x, g.bmp.W / 2 + 4, VW - g.bmp.W / 2 - 4), y: -g.bmp.H });
+        Body.setVelocity(b, { x: 0, y: 0 }); Body.setAngularVelocity(b, 0);
+        Sleeping.set(b, false);
+      }
+      const v = b.velocity, sp = Math.hypot(v.x, v.y), max = 38;
+      if (sp > max) Body.setVelocity(b, { x: v.x / sp * max, y: v.y / sp * max });
+    }
+  }
+
+  function draw() {
+    ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+    ctx.clearRect(0, 0, VW, VH);
+    for (const g of glyphs) {
+      const b = g.body;
+      if (b.position.y + g.bmp.H < -10 && b.position.y + g.bmp.W < -10) continue;
+      ctx.save();
+      ctx.translate(b.position.x, b.position.y);
+      ctx.rotate(b.angle);
+      ctx.drawImage(g.bmp.canvas, -g.bmp.W / 2, -g.bmp.H / 2, g.bmp.W, g.bmp.H);
+      ctx.restore();
+    }
+  }
+
+  let last = performance.now(), acc = 0;
+  const STEP = 1000 / 60;
+  function frame(t) {
+    const dt = Math.min(64, t - last); last = t;
+    if (queue.length) {
+      spawnClock += dt;
+      while (queue.length && spawnClock >= spawnEvery) { spawnClock -= spawnEvery; makeGlyph(queue.shift()); }
+    }
+    const awake = glyphs.some(g => !g.body.isSleeping);
+    if (awake || queue.length) {
+      acc += dt;
+      let n = 0;
+      while (acc >= STEP && n++ < 4) { Engine.update(engine, STEP); acc -= STEP; }
+      if (n >= 4) acc = 0;
+      guard();
+      dirty = true;
+    } else acc = 0;
+    if (dirty) { draw(); dirty = false; }
+    requestAnimationFrame(frame);
+  }
+
+  // ───────── 데이터 & 달 ─────────
+  let DATA = null;           // null = 파일을 못 읽음
+  const today = new Date();
+  const thisY = today.getFullYear(), thisM = today.getMonth() + 1;
+  let month = thisM;
+  const yearOf = m => (m > thisM ? thisY - 1 : thisY);   // 최근 12개월로 순환
+  const keyOf = m => `${yearOf(m)}-${String(m).padStart(2, '0')}`;
+
+  function recordsOf(m) {
+    if (!DATA) return [{ id:'fallback-0' }, { id:'fallback-1' }];
+    const list = Array.isArray(DATA[keyOf(m)]) ? DATA[keyOf(m)].slice() : [];
+    list.sort((a, b) => String(a.date || '').localeCompare(String(b.date || '')) || String(a.id).localeCompare(String(b.id)));
+    return list;
+  }
+  const specsOf = m => recordsOf(m).map((r, i) => specFor(r, i));
+
+  function showMonth(m, instant) {
+    month = ((m - 1 + 12) % 12) + 1;
+    btn.textContent = `${month}월`;
+    menu.querySelectorAll('.pill').forEach(p => p.setAttribute('aria-current', String(+p.dataset.m === month)));
+    clearAll();
+    const specs = specsOf(month);
+    countScale = clamp(Math.sqrt(26 / Math.max(specs.length, 1)), 0.5, 1);
+    if (instant || reduceMotion.matches) { settleInstant(specs); return; }
+    queue = specs;
+    spawnEvery = clamp(4200 / Math.max(specs.length, 1), 60, 320);
+    spawnClock = spawnEvery;  // 첫 글자는 바로
+  }
+
+  function addDecor(xFrac) {
+    const s = decorSpec();
+    if (xFrac != null) s.x = xFrac;
+    if (reduceMotion.matches) {
+      makeGlyph(s);
+      for (let i = 0; i < 600; i++) { Engine.update(engine, STEP); if (i > 30 && glyphs.every(g => g.body.isSleeping)) break; }
+      guard(); dirty = true;
+    } else makeGlyph(s);
+  }
+
+  // ───────── 조작 ─────────
+  const btn = document.getElementById('monthBtn');
+  const menu = document.getElementById('monthMenu');
+  for (let m = 1; m <= 12; m++) {
+    const b = document.createElement('button');
+    b.type = 'button'; b.className = 'pill'; b.dataset.m = m; b.textContent = `${m}월`;
+    b.addEventListener('click', e => { e.stopPropagation(); closeMenu(); if (m !== month) showMonth(m); });
+    menu.appendChild(b);
+  }
+  const openMenu = () => { menu.hidden = false; btn.setAttribute('aria-expanded', 'true'); menu.querySelector(`[data-m="${month}"]`).focus(); };
+  const closeMenu = () => { if (menu.hidden) return; menu.hidden = true; btn.setAttribute('aria-expanded', 'false'); };
+  btn.addEventListener('click', e => { e.stopPropagation(); menu.hidden ? openMenu() : closeMenu(); });
+
+  canvas.addEventListener('pointerdown', e => {
+    if (!menu.hidden) { closeMenu(); return; }
+    addDecor(e.clientX / VW);
+  });
+  window.addEventListener('keydown', e => {
+    if (e.key === 'Escape') { closeMenu(); btn.focus(); return; }
+    if (e.key === 'ArrowLeft')  { e.preventDefault(); closeMenu(); showMonth(month - 1); }
+    if (e.key === 'ArrowRight') { e.preventDefault(); closeMenu(); showMonth(month + 1); }
+    if (e.key === ' ' || e.code === 'Space') {
+      if (e.target && e.target.closest && e.target.closest('button')) return; // 버튼 위에선 버튼 동작
+      e.preventDefault(); addDecor();
+    }
+  });
+
+  let resizeT = 0, lastShort = 0, lastW = 0;
+  window.addEventListener('resize', () => {
+    clearTimeout(resizeT);
+    resizeT = setTimeout(() => {
+      sizeCanvas(); buildWalls();
+      if (VW !== lastW || Math.abs(short() - lastShort) / lastShort > 0.1) showMonth(month, true);
+      else glyphs.forEach(g => Sleeping.set(g.body, false));
+      lastW = VW; lastShort = short(); dirty = true;
+    }, 180);
+  });
+  matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => {
+    INK = css('--ink'); RED = css('--red'); showMonth(month, true);
+  });
+
+  // ───────── 시작 ─────────
+  async function start() {
+    sizeCanvas(); buildWalls(); lastW = VW; lastShort = short();
+    btn.textContent = `${month}월`;
+    try {
+      const res = await fetch('data/records.json', { cache: 'no-cache' });
+      if (!res.ok) throw 0;
+      const json = await res.json();
+      DATA = {};
+      for (const k of Object.keys(json)) if (/^\d{4}-\d{2}$/.test(k)) DATA[k] = json[k];
+    } catch { DATA = null; }
+    const all = [];
+    for (let m = 1; m <= 12; m++) all.push(...specsOf(m));
+    await loadFonts(all);
+    showMonth(month);
+    requestAnimationFrame(t => { last = t; requestAnimationFrame(frame); });
+  }
+  start();
+})();
+</script>
+</body>
+</html>
